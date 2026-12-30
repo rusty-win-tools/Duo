@@ -226,10 +226,10 @@ impl Duo {
     }
 
     fn shortcuts(&mut self, ctx: &Context) -> Option<Action> {
+        if let Some(path) = pulse_ui::dropped(ctx).into_iter().next() {
+            return Some(Action::File(path));
+        }
         ctx.input(|i| {
-            if let Some(path) = i.raw.dropped_files.iter().find_map(|f| f.path.clone()) {
-                return Some(Action::File(path));
-            }
             if i.key_pressed(Key::F6) || (self.capture.is_some() && i.key_pressed(Key::Escape)) {
                 return Some(Action::Toggle);
             }
