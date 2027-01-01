@@ -24,8 +24,13 @@ public sealed partial class MainWindow
     private sealed record Board(string Name, int Width, int Height, bool Dirty, Player[] Players, Layer[] Layers);
     private sealed record Gesture(string Tool, double Width, int[] Rgb, List<double[]> Points);
     private static readonly string[] Tools = ["Pen", "Arrow", "Box", "Select", "Point"];
+    private static readonly string[] ToolHints =
+    [
+        "Drag to draw freehand.", "Drag toward the arrow tip.", "Drag between opposite corners.",
+        "Pick a mark to see its author, or drag to measure a region.", "Hold to spotlight an area without leaving ink."
+    ];
     private static readonly string[] Names = ["A", "B"];
-    private static readonly SolidColorBrush[] Badges = [new(Colors.RoyalBlue), new(Colors.OrangeRed)];
+    private static readonly SolidColorBrush[] Badges = [new(Colors.RoyalBlue), new(Windows.UI.Color.FromArgb(255, 190, 66, 16))];
     private readonly JsonSerializerOptions options = new() { PropertyNameCaseInsensitive = true };
     private readonly Grid sheet = new() { Background = new SolidColorBrush(Colors.White) };
     private readonly Microsoft.UI.Xaml.Shapes.Path checker = new()
@@ -45,15 +50,20 @@ public sealed partial class MainWindow
         IsTabStop = true, UseSystemFocusVisuals = true,
         HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch
     };
-    private readonly TextBlock status = Caption("Preparing board…"), count = Caption("");
+    private readonly TextBlock status = Note("Preparing board…"), boardInfo = RustyUi.Cell("", muted: true);
+    private readonly TextBlock count = Note("");
+    private readonly TextBlock[] toolNames = [RustyUi.Cell(""), RustyUi.Cell("")];
+    private readonly TextBlock[] strokeWidths = [RustyUi.Cell("", true), RustyUi.Cell("", true)];
+    private readonly TextBlock[] markCounts = [RustyUi.Cell("", true), RustyUi.Cell("", true)];
     private readonly ProgressRing progress = new() { Height = 34, Width = 34, IsHitTestVisible = false };
     private readonly int[] currentTool = [0, 1];
     private readonly ToggleButton[][] tools = [new ToggleButton[Tools.Length], new ToggleButton[Tools.Length]];
     private readonly Button[] thinner = [new(), new()], thicker = [new(), new()];
     private readonly NumberBox[] width = [new(), new()];
-    private readonly Button[] color = [new(), new()], back = [new(), new()], forward = [new(), new()];
+    private readonly Button[] color = [new(), new()], back = new Button[2], forward = new Button[2];
+    private readonly Ellipse[] swatches = [new(), new()];
     private readonly RadioButton[] author = [new(), new()];
-    private readonly Slider sensitivity = new() { Header = "Mouse sensitivity", Minimum = 0.2, Maximum = 2.5, StepFrequency = 0.05, Value = 1 };
+    private readonly Slider sensitivity = new() { Minimum = 0.2, Maximum = 2.5, StepFrequency = 0.05, Value = 1 };
     private readonly Button pairing = new() { Content = "Pair mice" };
     private readonly Gesture?[] drawing = new Gesture?[2];
     private readonly Dictionary<uint, int> contacts = [];
@@ -64,12 +74,22 @@ public sealed partial class MainWindow
     private bool loading, transparent;
     private int pending;
 
-    private static StackPanel Strip(params UIElement[] items)
+    private static TextBlock Note(string text)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        return note;
+    }
+
+    private static StackPanel Group(params UIElement[] items)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         foreach (var item in items) row.Children.Add(item);
         return row;
     }
+
+    private static StackPanel AuthorLabel(int who) => Group(
+        new Ellipse { Width = 10, Height = 10, Fill = Badges[who] }, Label(Names[who]));
 
     private void BuildPages()
     {
@@ -81,7 +101,7 @@ public sealed partial class MainWindow
             Pause();
             return await Discard();
         };
-        var page = new Grid { RowSpacing = 10 };
+        var page = new Grid { RowSpacing = 8 };
         page.RowDefinitions.Add(new() { Height = GridLength.Auto });
         page.RowDefinitions.Add(new());
         page.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -123,12 +143,12 @@ public sealed partial class MainWindow
         boardFocus.Content = drawingArea;
         AutomationProperties.SetName(boardFocus, "Shared board. F6 pairs mice; Escape cancels and pauses.");
         var surround = Card(boardFocus);
-        surround.Padding = new(8);
+        surround.Padding = new(6);
         Grid.SetRow(surround, 1);
         page.Children.Add(surround);
-        Grid.SetRow(status, 3);
-        status.TextWrapping = TextWrapping.Wrap;
-        page.Children.Add(status);
+        var footer = RustyUi.Cells((boardInfo, 1), (status, 1.75));
+        Grid.SetRow(footer, 3);
+        page.Children.Add(footer);
         AutomationProperties.SetName(surface, "Shared annotation board");
         surface.PointerPressed += StartContact;
         surface.PointerMoved += MoveContact;
@@ -136,6 +156,7 @@ public sealed partial class MainWindow
         surface.PointerCanceled += LostContact;
         surface.PointerCaptureLost += LostContact;
         pairing.Click += async (_, _) => await GuardAsync(Pair);
+        ToolTipService.SetToolTip(pairing, "Pair or pause two mice (F6)");
         Root.PreviewKeyDown += BoardKeys;
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) Pause(); };
         AppWindow.Changed += (_, e) => { if (mice != null && (e.DidPositionChange || e.DidSizeChange)) Pause(); };
@@ -143,8 +164,14 @@ public sealed partial class MainWindow
         {
             if (board == null && !loading) await Load(new { op = "state" });
             else RefreshPaper();
-        }, Strip(pairing, ActionButton("Open", Open), ActionButton("Save as", () => Save(true), true)));
-        AddPage("Boards & pairing", "\uE8B7", Boards(), () => { Pause(); return Task.CompletedTask; });
+        }, RustyUi.Toolbar(pairing, ActionButton("Open", Open), ActionButton("Export PNG", () => Save(false)),
+            ActionButton("Save as", () => Save(true), true)));
+        AddPage("Boards & pairing", "\uE8B7", Boards(), () =>
+        {
+            Pause();
+            ShowAuthors();
+            return Task.CompletedTask;
+        });
     }
 
     private FrameworkElement ToolRow(int who)
@@ -152,13 +179,13 @@ public sealed partial class MainWindow
         string name = Names[who];
         var radio = author[who];
         radio.GroupName = "Author";
-        radio.Content = name;
-        radio.Foreground = Badges[who];
-        radio.MinWidth = 46;
+        radio.Content = AuthorLabel(who);
+        radio.MinWidth = 0;
         radio.IsChecked = who == 0;
         AutomationProperties.SetName(radio, $"Draw as {name}");
-        var row = Strip(radio);
-        row.Spacing = 3;
+        ToolTipService.SetToolTip(radio, $"Use {name} for the first pointer");
+        radio.Checked += (_, _) => ShowToolHint();
+        var row = RustyUi.Toolbar(radio);
         foreach (var (title, index) in Tools.Select((text, i) => (text, i)))
         {
             var button = tools[who][index] = new ToggleButton
@@ -166,6 +193,7 @@ public sealed partial class MainWindow
                 Padding = new(7, 5, 7, 5), Content = title, IsChecked = currentTool[who] == index
             };
             AutomationProperties.SetName(button, $"{name} {title}");
+            ToolTipService.SetToolTip(button, $"{name} · {title} — {ToolHints[index]}");
             button.Click += (_, _) => Choose(who, index);
             row.Children.Add(button);
         }
@@ -174,6 +202,7 @@ public sealed partial class MainWindow
         width[who].Value = 6;
         width[who].Width = 58;
         width[who].MinWidth = 52;
+        ToolTipService.SetToolTip(width[who], "Stroke width in pixels (1–48)");
         thinner[who].Content = "−";
         thicker[who].Content = "+";
         thinner[who].Click += (_, _) => Adjust(who, -1);
@@ -181,54 +210,137 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(thinner[who], $"{name} thinner");
         AutomationProperties.SetName(thicker[who], $"{name} thicker");
         AutomationProperties.SetName(width[who], $"{name} stroke width in pixels");
-        color[who].Content = "Ink";
-        color[who].Foreground = new SolidColorBrush(Colors.White);
-        color[who].Background = Badges[who];
-        back[who].Content = "Undo";
-        forward[who].Content = "Redo";
+        swatches[who].Width = swatches[who].Height = 16;
+        color[who].Content = Group(swatches[who], new TextBlock { Text = "Ink" });
+        string modifier = who == 0 ? "Ctrl+" : "Ctrl+Shift+";
+        back[who] = IconButton("\uE7A7", $"Undo {name}’s mark ({modifier}Z)");
+        forward[who] = IconButton("\uE7A6", $"Redo {name}’s mark ({modifier}Y)");
+        back[who].IsEnabled = forward[who].IsEnabled = false;
+        AutomationProperties.SetName(color[who], $"Cycle {name}’s ink color");
         foreach (var (button, action) in new[] { (color[who], "color"), (back[who], "undo"), (forward[who], "redo") })
-        {
-            AutomationProperties.SetName(button, $"{name} {action}");
-            ToolTipService.SetToolTip(button, action == "color" ? $"Cycle {name}’s ink shade" : $"{name}: {action}");
             button.Click += async (_, _) => await GuardAsync(() => Control(who, action));
-        }
-        foreach (var button in new[] { color[who], thinner[who], thicker[who], back[who], forward[who] })
+        foreach (var button in new[] { color[who], thinner[who], thicker[who] })
             button.Padding = new(7, 5, 7, 5);
-        foreach (var item in new Control[] { color[who], thinner[who], width[who], thicker[who], back[who], forward[who] })
-            row.Children.Add(item);
-        return row;
+        row.Children.Add(color[who]);
+        row.Children.Add(Group(thinner[who], width[who], thicker[who]));
+        row.Children.Add(Group(back[who], forward[who]));
+        var strip = RustyUi.Inset(row);
+        strip.Padding = new(8, 5, 8, 5);
+        return strip;
+    }
+
+    private void ShowToolHint()
+    {
+        if (mice != null || board == null) return;
+        int who = author[1].IsChecked == true ? 1 : 0;
+        int tool = currentTool[who];
+        status.Text = $"{Names[who]} · {Tools[tool]}   {ToolHints[tool]}";
+    }
+
+    private void ShowAuthors()
+    {
+        if (board == null) return;
+        for (int who = 0; who < Names.Length; who++)
+        {
+            toolNames[who].Text = Tools[currentTool[who]];
+            strokeWidths[who].Text = double.IsFinite(width[who].Value) ? $"{width[who].Value:0.##} px" : "—";
+            markCounts[who].Text = board.Layers.Count(layer => layer.Who == who).ToString("N0");
+        }
+    }
+
+    private Grid AuthorRow(int who) => RustyUi.Cells((AuthorLabel(who), 1), (toolNames[who], 1),
+        (strokeWidths[who], 1), (markCounts[who], 1));
+
+    private static Grid Shortcut(string action, string input) =>
+        RustyUi.Cells((Note(action), 1.1), (new TextBlock { Text = input, TextWrapping = TextWrapping.Wrap }, 1));
+
+    private Border BoardFiles()
+    {
+        var authors = new StackPanel
+        {
+            Spacing = 6, Children =
+            {
+                RustyUi.Cells((Caption("Author"), 1), (Caption("Tool"), 1),
+                    (RustyUi.Cell("Width", true, true), 1), (RustyUi.Cell("Marks", true, true), 1)),
+                AuthorRow(0), AuthorRow(1)
+            }
+        };
+        return Card(new StackPanel
+        {
+            Spacing = 12, Children =
+            {
+                Heading("Current board"), count, RustyUi.Inset(authors),
+                RustyUi.Toolbar(ActionButton("Open", Open), ActionButton("Save project as", () => Save(true)),
+                    ActionButton("Export PNG", () => Save(false))),
+                Note("Open a .duo project or annotate a PNG, JPEG, BMP or WebP image. Save as .duo to keep both authors’ marks editable. PNG exports a single image.")
+            }
+        });
+    }
+
+    private Border BoardSizes()
+    {
+        var wide = new NumberBox { Header = "Width (px)", Minimum = 1, Maximum = 8192, Value = 1600 };
+        var high = new NumberBox { Header = "Height (px)", Minimum = 1, Maximum = 8192, Value = 900 };
+        var presets = new[] { Preset(1600, 900), Preset(1920, 1080), Preset(1200, 1200), Preset(1080, 1440) };
+        foreach (var button in presets) button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var create = ActionButton("Create custom board", () => NewBoard(checked((int)wide.Value), checked((int)high.Value)), true);
+        var size = Note("");
+        void CheckSize()
+        {
+            double pixels = wide.Value * high.Value;
+            create.IsEnabled = pixels is >= 1 and <= 24_000_000 && wide.Value % 1 == 0 && high.Value % 1 == 0;
+            size.Text = create.IsEnabled ? $"{pixels:N0} pixels" : "Use whole numbers up to 8,192 px per side and 24 megapixels total.";
+        }
+        wide.ValueChanged += (_, _) => CheckSize();
+        high.ValueChanged += (_, _) => CheckSize();
+        CheckSize();
+        return Card(new StackPanel
+        {
+            Spacing = 10, Children =
+            {
+                Heading("New whiteboard"),
+                Note("Start a blank board with a preset or enter a custom size."),
+                RustyUi.Tiles(presets, 132, 2), RustyUi.Cells((wide, 1), (high, 1)), size, create
+            }
+        });
     }
 
     private FrameworkElement Boards()
     {
-        var wide = new NumberBox { Header = "Width", Minimum = 1, Maximum = 8192, Value = 1600, Width = 140 };
-        var high = new NumberBox { Header = "Height", Minimum = 1, Maximum = 8192, Value = 900, Width = 140 };
-        var options = new StackPanel { Spacing = 14 };
-        options.Children.Add(Card(new StackPanel
-        {
-            Spacing = 12, Children =
-            {
-                Heading("Board & files"), count,
-                new TextBlock { Text = "Start with white paper or annotate a PNG, JPEG, BMP or WebP picture. A .duo file keeps the picture and both authors’ marks. PNG only exports the finished image.", TextWrapping = TextWrapping.Wrap },
-                Strip(ActionButton("Open", Open), ActionButton("Save project as", () => Save(true)), ActionButton("Export PNG", () => Save(false))),
-                Strip(Preset(1600, 900), Preset(1920, 1080), Preset(1200, 1200), Preset(1080, 1440)),
-                Strip(wide, high), ActionButton("New whiteboard", () =>
-                    NewBoard(checked((int)wide.Value), checked((int)high.Value)), true)
-            }
-        }));
-        options.Children.Add(Card(new StackPanel
+        var speed = RustyUi.Cell($"{sensitivity.Value:0.00}×", true);
+        AutomationProperties.SetName(sensitivity, "Mouse sensitivity");
+        sensitivity.ValueChanged += (_, e) => speed.Text = $"{e.NewValue:0.00}×";
+        var together = Card(new StackPanel
         {
             Spacing = 10, Children =
             {
                 Heading("Draw together"),
-                new TextBlock { Text = "Select A or B to draw with one mouse, pen or finger. A second contact uses the other author. Pen, Arrow and Box leave ink. Select an existing mark to see its author, or drag a region. Point is a temporary spotlight.", TextWrapping = TextWrapping.Wrap },
-                new TextBlock { Text = "For two physical mice, set each tool, return to Whiteboard and choose Pair mice. Click A’s mouse first, then B’s. Pairing clicks do not draw. Right-click cycles tools, the wheel adjusts width and middle-click undoes your last mark. Esc or F6 pauses. Focus loss clears both bindings.", TextWrapping = TextWrapping.Wrap },
-                sensitivity, Strip(ActionButton("Reset speed", () => { sensitivity.Value = 1; return Task.CompletedTask; }),
-                    ActionButton("Start pairing (F6)", StartPairing)),
-                Caption("Undo / redo: Ctrl+Z / Ctrl+Y for A, hold Shift too for B. Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+E export.")
+                Note("Select A or B for a mouse, pen or finger. A second touch uses the other author."),
+                Label("Two physical mice"),
+                Note("Choose each author’s tool, then start pairing. Click A’s mouse first, then B’s. These clicks won’t draw."),
+                RustyUi.Cells((Caption("Mouse sensitivity"), 2), (speed, 1)), sensitivity,
+                RustyUi.Toolbar(ActionButton("Start pairing (F6)", StartPairing, true),
+                    ActionButton("Reset speed", () => { sensitivity.Value = 1; return Task.CompletedTask; })),
+                Note("Esc or F6 releases the pointer. Leaving Duo clears both bindings.")
             }
-        }));
-        return new ScrollViewer { Content = options };
+        });
+        var controls = Card(new StackPanel
+        {
+            Spacing = 9, Children =
+            {
+                Heading("Paired mouse controls"),
+                Shortcut("Cycle tools", "Right-click"), Shortcut("Adjust width", "Mouse wheel"),
+                Shortcut("Undo own mark", "Middle-click"),
+                Heading("Keyboard shortcuts"),
+                Shortcut("Undo / redo A", "Ctrl+Z / Ctrl+Y"), Shortcut("Undo / redo B", "Ctrl+Shift+Z / Ctrl+Shift+Y"),
+                Shortcut("New / open", "Ctrl+N / Ctrl+O"), Shortcut("Save / export", "Ctrl+S / Ctrl+E")
+            }
+        });
+        return new ScrollViewer { Content = new StackPanel
+        {
+            Spacing = 12,
+            Children = { RustyUi.Pair(BoardFiles(), together, 700), RustyUi.Pair(BoardSizes(), controls, 700) }
+        } };
     }
 
     private bool Ready()
@@ -324,13 +436,17 @@ public sealed partial class MainWindow
             for (int i = 0; i < 2; i++)
             {
                 var player = data.Players[i];
-                color[i].Background = Brush(player.Ink);
+                swatches[i].Fill = Brush(player.Ink);
+                var ink = $"#{player.Ink[0]:X2}{player.Ink[1]:X2}{player.Ink[2]:X2}";
+                ToolTipService.SetToolTip(color[i], $"Cycle {Names[i]}’s ink shade • {ink}");
+                AutomationProperties.SetName(color[i], $"Cycle {Names[i]}’s ink color, currently {ink}");
                 back[i].IsEnabled = player.Undo;
                 forward[i].IsEnabled = player.Redo;
             }
             if (replacePicture) RefreshPaper(); else ShowSelections();
-            count.Text = $"{(data.Dirty ? "● " : "")}{data.Name}   ·   {data.Width} × {data.Height}   ·   {data.Layers.Length} marks";
-            if (mice == null) status.Text = count.Text + "   •   Select A or B and drag to draw.";
+            count.Text = boardInfo.Text = $"{(data.Dirty ? "● " : "")}{data.Name}   ·   {data.Width} × {data.Height} px   ·   {data.Layers.Length:N0} marks";
+            if (hostIndex == 1) ShowAuthors();
+            ShowToolHint();
         }
         finally { pending--; }
     }
@@ -615,7 +731,7 @@ public sealed partial class MainWindow
             Cancel(i);
         }
         pairing.Content = "Pair mice";
-        if (board != null) status.Text = count.Text + "   •   Select A or B and drag to draw.";
+        ShowToolHint();
     }
 
     partial void OnPreviewClosed() => Pause();

@@ -121,6 +121,7 @@ public sealed partial class MainWindow
         Cancel(who);
         currentTool[who] = index;
         for (int i = 0; i < Tools.Length; i++) tools[who][i].IsChecked = i == index;
+        ShowToolHint();
         if (board?.Players[who].Selection != null) RequestControl(who, "clear");
     }
 
