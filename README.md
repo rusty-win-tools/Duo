@@ -51,7 +51,14 @@ The **Pairing guide** also adjusts motion sensitivity. File actions leave live m
 - Windows must expose separate mouse handles. Some shared receivers, remote desktops, touchpads and virtual environments present only one mouse or no usable device ID. A third mouse cannot take an occupied slot. If a paired mouse disconnects, click a replacement to fill its slot.
 - Undo removes only the chosen person's most recent stroke; redo restores its original stacking order. Saving `.duo` embeds the original decoded picture and current marks with their A/B ownership. Reopening preserves independent undo of those marks, not removed marks, device bindings or temporary highlights. PNG export is a flattened copy, not a project save.
 - Replacement and discarding unsaved project edits require confirmation. Files are staged in the destination folder before publication. No autosave or crash recovery. Maximum 4096 marks, 300,000 points, 24 megapixels and 8192 pixels per side, subject to GPU texture limits. Pictures become static 8-bit RGBA; source metadata is not preserved.
-- No network, telemetry, remote control or persistent device identifiers. The shell keeps appearance preferences and a single-instance lock under `%LOCALAPPDATA%\Rusty\Duo.WinUI`.
+- Device controls use no network, telemetry, remote control or persistent device identifiers. The shell keeps appearance preferences and a single-instance lock under `%LOCALAPPDATA%\Rusty\Duo.WinUI`.
+
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
 
 ## Worksets and offline guide
 
